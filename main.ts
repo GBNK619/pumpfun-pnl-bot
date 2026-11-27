@@ -39,6 +39,14 @@
 //    v3b keeps v2's exits (TP +20% / SL -10%, trail 10% after +8%, stale
 //    1500) and tightens entry further: accel 2.5x, dominance 4x, >= 8
 //    distinct buyers, last 5 trades all buys, price >= 95% of high.
+//  - Tuning v3c (after grade-local v3b: net PnL -0.210 SOL, win rate 27.5%,
+//    87 fills, drawdown 2.1% — best so far, but still negative): with the
+//    ultra-selective entry, expectancy per round trip is
+//    0.275 x 20% - 0.725 x 10% = -1.75% of stake. Widening the payoff
+//    (TP +25% / SL -8%, trail 10% below the peak once the peak is
+//    >= +10%) drops the breakeven win rate to 8/33 = 24%, below the
+//    observed 27.5% — so the same win rate would flip expectancy
+//    positive. Entry filters unchanged from v3b.
 
 import {
   runBot,
@@ -62,9 +70,9 @@ const RECENT_N = 5; // fresh-momentum check over the last N trades
 const RECENT_MIN_BUYS = 5; // of the last RECENT_N trades, at least this many buys
 const MAX_BUYS_PER_MINT = 2;
 const PYRAMID_MIN_GAIN = 1.05; // pyramid only >= 5% above average entry cost
-const TP_RET = 1.2;
-const SL_RET = 0.9;
-const TRAIL_ARM_RET = 1.08;
+const TP_RET = 1.25;
+const SL_RET = 0.92;
+const TRAIL_ARM_RET = 1.1;
 const TRAIL_DROP = 0.9;
 const STALE_SLOTS = 1500;
 const SLIPPAGE_BPS = 500;
