@@ -32,6 +32,13 @@
 //    profit-taking was considered and rejected: the harness's
 //    cost_lamports after a partial sell is not verifiable from the SDK,
 //    so average-entry tracking could silently break.
+//  - Tuning v3b (after grade-local v3: net PnL -0.702 SOL, win rate 26.0%,
+//    TP +12% / SL -8%, enter at >=88% of high): the smaller target did NOT
+//    raise the win rate — it fell to 26% — and the earlier entry added
+//    losers. The v1 -> v2 evidence says stricter entry is what pays, so
+//    v3b keeps v2's exits (TP +20% / SL -10%, trail 10% after +8%, stale
+//    1500) and tightens entry further: accel 2.5x, dominance 4x, >= 8
+//    distinct buyers, last 5 trades all buys, price >= 95% of high.
 
 import {
   runBot,
@@ -47,19 +54,19 @@ const MIN_BUY = 20_000_000n; // 0.02 SOL; below this the 105k-lamport tx fee eat
 const MIN_REAL_RESERVE = 2n * SOL; // 2 SOL real reserve before a mint is tradable
 const MAX_TRADES = 80;
 const MIN_TRADES = 20;
-const MIN_BUYERS = 6;
-const ACCEL_RATIO = 2.0; // recent-half buy volume vs older-half buy volume
-const DOMINANCE_RATIO = 3.0; // recent buy volume vs recent sell volume
-const HIGH_FRAC = 0.88; // price must be within 12% of the window high
+const MIN_BUYERS = 8;
+const ACCEL_RATIO = 2.5; // recent-half buy volume vs older-half buy volume
+const DOMINANCE_RATIO = 4.0; // recent buy volume vs recent sell volume
+const HIGH_FRAC = 0.95; // price must be within 5% of the window high
 const RECENT_N = 5; // fresh-momentum check over the last N trades
-const RECENT_MIN_BUYS = 4; // of the last RECENT_N trades, at least this many buys
+const RECENT_MIN_BUYS = 5; // of the last RECENT_N trades, at least this many buys
 const MAX_BUYS_PER_MINT = 2;
 const PYRAMID_MIN_GAIN = 1.05; // pyramid only >= 5% above average entry cost
-const TP_RET = 1.12;
-const SL_RET = 0.92;
-const TRAIL_ARM_RET = 1.06;
-const TRAIL_DROP = 0.92;
-const STALE_SLOTS = 1200;
+const TP_RET = 1.2;
+const SL_RET = 0.9;
+const TRAIL_ARM_RET = 1.08;
+const TRAIL_DROP = 0.9;
+const STALE_SLOTS = 1500;
 const SLIPPAGE_BPS = 500;
 
 interface TradeRec {
