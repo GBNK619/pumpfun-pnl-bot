@@ -21,6 +21,17 @@
 //    near the top after the move was already mature. v2 tightens entry
 //    quality hard (fewer, fresher signals) and uses a +20% / -10% asymmetry
 //    whose breakeven win rate is ~40% instead of ~55%.
+//  - Tuning v3 (after grade-local v2: net PnL -0.585 SOL, win rate 30.0%,
+//    299 fills, drawdown 6.2%): v2's expectancy is still negative because
+//    the +20% target is hit too rarely for a 30% win rate to cover the
+//    -10% stops plus ~2.5% round-trip fees. v3 shrinks the whole payoff
+//    window (TP +12% / SL -8%, trailing 8% below the peak once the peak
+//    is >= +6%, stale 1200 slots) so winners land far more often, and
+//    enters earlier (price >= 88% of the window high instead of 95%) so
+//    the move still has room to run to the nearer target. Partial
+//    profit-taking was considered and rejected: the harness's
+//    cost_lamports after a partial sell is not verifiable from the SDK,
+//    so average-entry tracking could silently break.
 
 import {
   runBot,
@@ -39,16 +50,16 @@ const MIN_TRADES = 20;
 const MIN_BUYERS = 6;
 const ACCEL_RATIO = 2.0; // recent-half buy volume vs older-half buy volume
 const DOMINANCE_RATIO = 3.0; // recent buy volume vs recent sell volume
-const HIGH_FRAC = 0.95; // price must be within 5% of the window high
+const HIGH_FRAC = 0.88; // price must be within 12% of the window high
 const RECENT_N = 5; // fresh-momentum check over the last N trades
 const RECENT_MIN_BUYS = 4; // of the last RECENT_N trades, at least this many buys
 const MAX_BUYS_PER_MINT = 2;
 const PYRAMID_MIN_GAIN = 1.05; // pyramid only >= 5% above average entry cost
-const TP_RET = 1.2;
-const SL_RET = 0.9;
-const TRAIL_ARM_RET = 1.08;
-const TRAIL_DROP = 0.9;
-const STALE_SLOTS = 1500;
+const TP_RET = 1.12;
+const SL_RET = 0.92;
+const TRAIL_ARM_RET = 1.06;
+const TRAIL_DROP = 0.92;
+const STALE_SLOTS = 1200;
 const SLIPPAGE_BPS = 500;
 
 interface TradeRec {
