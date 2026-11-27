@@ -2,18 +2,25 @@
 //
 // Strategy, written from scratch for the agent-fun/replay/v2 protocol:
 //  - Track each mint's recent trades (ring buffer, <=80) with post-trade price.
-//  - Enter on accelerating buy inflow: recent-half buy volume >= 1.5x the older
-//    half AND >= 2x recent sell volume, >= 4 distinct buyers, price >= 92% of
-//    the window high, real SOL reserve >= 2 SOL (so the 1% size cap still
-//    allows a >= 0.02 SOL buy), and room under the 5-open-position cap.
+//  - Enter on accelerating buy inflow: recent-half buy volume >= 2x the older
+//    half AND >= 3x recent sell volume, >= 6 distinct buyers, the last 5
+//    trades still buy-dominated, price >= 95% of the window high, real SOL
+//    reserve >= 2 SOL (so the 1% size cap still allows a >= 0.02 SOL buy),
+//    and room under the 5-open-position cap.
 //  - Size: min(1% of real SOL reserve, 0.05 SOL) per reply; pyramid at most
-//    3 buys per mint, only while the signal holds and price is above the
-//    average entry cost.
-//  - Exit the whole position: take-profit +25%, stop-loss -15%, trailing stop
-//    12% below the peak once the peak is >= +10%, or stale after ~2000 slots.
+//    2 buys per mint, only while the signal holds and price is >= 5% above
+//    the average entry cost.
+//  - Exit the whole position: take-profit +20%, stop-loss -10%, trailing stop
+//    10% below the peak once the peak is >= +8%, or stale after ~1500 slots.
 //  - Deterministic: a pure function of the batches (no clock, no randomness,
 //    Map insertion order only). The harness executes the bot twice and the two
 //    action logs must match byte for byte.
+//  - Tuning v2 (after grade-local v1: net PnL -2.598 SOL, win rate 27.5%,
+//    TP +25% / SL -15%): v1's expectancy was negative because the +25% target
+//    was rarely reached while -15% stops fired often, and entries bought
+//    near the top after the move was already mature. v2 tightens entry
+//    quality hard (fewer, fresher signals) and uses a +20% / -10% asymmetry
+//    whose breakeven win rate is ~40% instead of ~55%.
 
 import {
   runBot,
@@ -28,14 +35,20 @@ const BUY_SIZE = 50_000_000n; // 0.05 SOL per buy
 const MIN_BUY = 20_000_000n; // 0.02 SOL; below this the 105k-lamport tx fee eats too much
 const MIN_REAL_RESERVE = 2n * SOL; // 2 SOL real reserve before a mint is tradable
 const MAX_TRADES = 80;
-const MIN_TRADES = 15;
-const MIN_BUYERS = 4;
-const MAX_BUYS_PER_MINT = 3;
-const TP_RET = 1.25;
-const SL_RET = 0.85;
-const TRAIL_ARM_RET = 1.1;
-const TRAIL_DROP = 0.88;
-const STALE_SLOTS = 2000;
+const MIN_TRADES = 20;
+const MIN_BUYERS = 6;
+const ACCEL_RATIO = 2.0; // recent-half buy volume vs older-half buy volume
+const DOMINANCE_RATIO = 3.0; // recent buy volume vs recent sell volume
+const HIGH_FRAC = 0.95; // price must be within 5% of the window high
+const RECENT_N = 5; // fresh-momentum check over the last N trades
+const RECENT_MIN_BUYS = 4; // of the last RECENT_N trades, at least this many buys
+const MAX_BUYS_PER_MINT = 2;
+const PYRAMID_MIN_GAIN = 1.05; // pyramid only >= 5% above average entry cost
+const TP_RET = 1.2;
+const SL_RET = 0.9;
+const TRAIL_ARM_RET = 1.08;
+const TRAIL_DROP = 0.9;
+const STALE_SLOTS = 1500;
 const SLIPPAGE_BPS = 500;
 
 interface TradeRec {
@@ -102,12 +115,28 @@ function entrySignal(state: BotState, mint: string, price: number): boolean {
     }
   }
   for (const r of older) if (r.isBuy) buyOlder += r.sol;
-  if (buyRecent < 1.5 * buyOlder) return false;
-  if (buyRecent < 2 * sellRecent) return false;
+  if (buyRecent < ACCEL_RATIO * buyOlder) return false;
+  if (buyRecent < DOMINANCE_RATIO * sellRecent) return false;
   if (buyers.size < MIN_BUYERS) return false;
+  // Fresh momentum: the move must still be alive in the last few trades,
+  // not a stale run-up that already topped out.
+  const tail = trades.slice(-RECENT_N);
+  let tailBuys = 0;
+  let tailBuySol = 0;
+  let tailSellSol = 0;
+  for (const r of tail) {
+    if (r.isBuy) {
+      tailBuys += 1;
+      tailBuySol += r.sol;
+    } else {
+      tailSellSol += r.sol;
+    }
+  }
+  if (tailBuys < RECENT_MIN_BUYS) return false;
+  if (tailBuySol < 2 * tailSellSol) return false;
   let high = 0;
   for (const r of trades) if (r.price > high) high = r.price;
-  if (high <= 0 || price < 0.92 * high) return false;
+  if (high <= 0 || price < HIGH_FRAC * high) return false;
   const curve = state.curves.get(mint);
   if (curve === undefined || curve.complete) return false;
   if (curve.real_quote_reserves < MIN_REAL_RESERVE) return false;
@@ -228,11 +257,11 @@ await runBot({
         const price = priceOf(state, mint);
         if (price === null) continue;
         if (!entrySignal(state, mint, price)) continue;
-        // Pyramid: a second/third buy only above the average entry cost.
+        // Pyramid: a second buy only well above the average entry cost.
         const t = tracks.get(mint);
         if (t !== undefined && t.buys > 0) {
           const avg = avgCostOf(state, mint);
-          if (avg === null || price <= avg * 1.02) continue;
+          if (avg === null || price <= avg * PYRAMID_MIN_GAIN) continue;
         }
         const cap = state.maxBuyLamports(mint);
         let amount = cap < BUY_SIZE ? cap : BUY_SIZE;
