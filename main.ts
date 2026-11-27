@@ -1,17 +1,17 @@
-// Pump.fun Bot Sprint: Make Bot And Win — momentum bot (Net PnL).
+// Pump.fun Bot Sprint: Make Bot And Win — reversion bot (Net PnL).
 //
 // Strategy, written from scratch for the agent-fun/replay/v2 protocol:
 //  - Track each mint's recent trades (ring buffer, <=80) with post-trade price.
-//  - Enter on accelerating buy inflow: recent-half buy volume >= 2x the older
-//    half AND >= 3x recent sell volume, >= 6 distinct buyers, the last 5
-//    trades still buy-dominated, price >= 95% of the window high, real SOL
-//    reserve >= 2 SOL (so the 1% size cap still allows a >= 0.02 SOL buy),
-//    and room under the 5-open-position cap.
-//  - Size: min(1% of real SOL reserve, 0.05 SOL) per reply; pyramid at most
-//    2 buys per mint, only while the signal holds and price is >= 5% above
-//    the average entry cost.
-//  - Exit the whole position: take-profit +20%, stop-loss -10%, trailing stop
-//    10% below the peak once the peak is >= +8%, or stale after ~1500 slots.
+//  - Enter on a dip after a real run-up: window high >= 1.25x the oldest
+//    price in the buffer, current price >= 15% below that high, but buy
+//    flow still dominant (recent-half buy SOL >= 1.5x recent sell SOL,
+//    >= 4 distinct buyers) and the dip stabilising (price bounced >= 2%
+//    off the window low, at least 3 of the last 5 trades are buys).
+//    Real SOL reserve >= 2 SOL and room under the 5-open-position cap.
+//  - Size: min(1% of real SOL reserve, 0.03 SOL) per reply; at most 2 buys
+//    per mint, the second only >= 3% above the average entry cost.
+//  - Exit the whole position: take-profit +15%, stop-loss -8%, trailing stop
+//    8% below the peak once the peak is >= +6%, or stale after ~1200 slots.
 //  - Deterministic: a pure function of the batches (no clock, no randomness,
 //    Map insertion order only). The harness executes the bot twice and the two
 //    action logs must match byte for byte.
@@ -47,6 +47,19 @@
 //    >= +10%) drops the breakeven win rate to 8/33 = 24%, below the
 //    observed 27.5% — so the same win rate would flip expectancy
 //    positive. Entry filters unchanged from v3b.
+//  - Tuning v4 REVERSION (after grade-local v3c: net PnL -0.203 SOL, win
+//    rate 23.1%, 85 fills, drawdown 2.0%): the whole momentum family is
+//    slightly negative on this window whatever the payoff — entries buy
+//    near the top after the move is mature, and the winners are a few
+//    runners that momentum keeps missing. v4 replaces the entry with
+//    dip-buying: after a real run-up (window high >= 1.25x the oldest
+//    price in the buffer) the price has drawn down >= 15% from that
+//    high, but buy flow is still dominant (recent buy SOL >= 1.5x
+//    recent sell SOL, >= 4 distinct buyers) and the dip is stabilising
+//    (price has bounced >= 2% off the window low, last 5 trades net
+//    buy). Smaller tranches (0.03 SOL), exits tuned for bounces:
+//    TP +15% / SL -8% (breakeven win rate 8/23 = 35%), trailing 8%
+//    below the peak once the peak is >= +6%, stale 1200 slots.
 
 import {
   runBot,
@@ -57,24 +70,25 @@ import {
 } from './vendor/makefun-bot.ts';
 
 const SOL = 1_000_000_000n;
-const BUY_SIZE = 50_000_000n; // 0.05 SOL per buy
+const BUY_SIZE = 30_000_000n; // 0.03 SOL per buy (smaller tranche: dips can keep dipping)
 const MIN_BUY = 20_000_000n; // 0.02 SOL; below this the 105k-lamport tx fee eats too much
 const MIN_REAL_RESERVE = 2n * SOL; // 2 SOL real reserve before a mint is tradable
 const MAX_TRADES = 80;
 const MIN_TRADES = 20;
-const MIN_BUYERS = 8;
-const ACCEL_RATIO = 2.5; // recent-half buy volume vs older-half buy volume
-const DOMINANCE_RATIO = 4.0; // recent buy volume vs recent sell volume
-const HIGH_FRAC = 0.95; // price must be within 5% of the window high
-const RECENT_N = 5; // fresh-momentum check over the last N trades
-const RECENT_MIN_BUYS = 5; // of the last RECENT_N trades, at least this many buys
+const MIN_BUYERS = 4; // distinct buyers in the recent half
+const DIP_FRAC = 0.85; // price must be >= 15% below the window high
+const RUNUP_RATIO = 1.25; // window high must be >= 1.25x the oldest price in the buffer
+const DOMINANCE_RATIO = 1.5; // recent buy volume vs recent sell volume
+const RECENT_N = 5; // stabilisation check over the last N trades
+const RECENT_MIN_BUYS = 3; // of the last RECENT_N trades, at least this many buys
+const BOUNCE_FRAC = 1.02; // price must have bounced >= 2% off the window low
 const MAX_BUYS_PER_MINT = 2;
-const PYRAMID_MIN_GAIN = 1.05; // pyramid only >= 5% above average entry cost
-const TP_RET = 1.25;
+const PYRAMID_MIN_GAIN = 1.03; // second buy only >= 3% above average entry cost
+const TP_RET = 1.15;
 const SL_RET = 0.92;
-const TRAIL_ARM_RET = 1.1;
-const TRAIL_DROP = 0.9;
-const STALE_SLOTS = 1500;
+const TRAIL_ARM_RET = 1.06;
+const TRAIL_DROP = 0.92;
+const STALE_SLOTS = 1200;
 const SLIPPAGE_BPS = 500;
 
 interface TradeRec {
@@ -125,12 +139,23 @@ function entrySignal(state: BotState, mint: string, price: number): boolean {
   if (t === undefined) return false;
   const trades = t.trades;
   if (trades.length < MIN_TRADES) return false;
+  // Window high/low and the run-up that must precede the dip.
+  let high = 0;
+  let low = Number.POSITIVE_INFINITY;
+  for (const r of trades) {
+    if (r.price > high) high = r.price;
+    if (r.price < low) low = r.price;
+  }
+  if (high <= 0 || low <= 0 || !Number.isFinite(low)) return false;
+  if (high < RUNUP_RATIO * trades[0].price) return false; // no real run-up, no dip to buy
+  if (price > DIP_FRAC * high) return false; // not dipped enough yet
+  if (price < BOUNCE_FRAC * low) return false; // still sitting on the low, no stabilisation
+  // Buy flow must still dominate the recent half: buyers are stepping in,
+  // not a dump where everyone is heading for the exit.
   const half = Math.ceil(trades.length / 2);
   const recent = trades.slice(-half);
-  const older = trades.slice(0, trades.length - half);
   let buyRecent = 0;
   let sellRecent = 0;
-  let buyOlder = 0;
   const buyers = new Set<string>();
   for (const r of recent) {
     if (r.isBuy) {
@@ -140,12 +165,10 @@ function entrySignal(state: BotState, mint: string, price: number): boolean {
       sellRecent += r.sol;
     }
   }
-  for (const r of older) if (r.isBuy) buyOlder += r.sol;
-  if (buyRecent < ACCEL_RATIO * buyOlder) return false;
   if (buyRecent < DOMINANCE_RATIO * sellRecent) return false;
   if (buyers.size < MIN_BUYERS) return false;
-  // Fresh momentum: the move must still be alive in the last few trades,
-  // not a stale run-up that already topped out.
+  // Stabilisation: the last few trades must be net buy, so the dip is
+  // turning rather than still accelerating downward.
   const tail = trades.slice(-RECENT_N);
   let tailBuys = 0;
   let tailBuySol = 0;
@@ -159,15 +182,12 @@ function entrySignal(state: BotState, mint: string, price: number): boolean {
     }
   }
   if (tailBuys < RECENT_MIN_BUYS) return false;
-  if (tailBuySol < 2 * tailSellSol) return false;
-  let high = 0;
-  for (const r of trades) if (r.price > high) high = r.price;
-  if (high <= 0 || price < HIGH_FRAC * high) return false;
+  if (tailBuySol < tailSellSol) return false;
   const curve = state.curves.get(mint);
   if (curve === undefined || curve.complete) return false;
   if (curve.real_quote_reserves < MIN_REAL_RESERVE) return false;
-  // Count buys still in flight toward the pyramid cap: fills land 2 slots
-  // after the decision, so without this the bot would over-pyramid while
+  // Count buys still in flight toward the per-mint cap: fills land 2 slots
+  // after the decision, so without this the bot would over-buy while
   // waiting for the first fill to come back.
   let pendingBuys = 0;
   for (const p of state.pending.values()) {
