@@ -10,7 +10,7 @@
 //    Real SOL reserve >= 2 SOL and room under the 5-open-position cap.
 //  - Size: min(1% of real SOL reserve, 0.03 SOL) per reply; at most 2 buys
 //    per mint, the second only >= 3% above the average entry cost.
-//  - Exit the whole position: take-profit +15%, stop-loss -8%, trailing stop
+//  - Exit the whole position: take-profit +18%, stop-loss -8%, trailing stop
 //    8% below the peak once the peak is >= +6%, or stale after ~1200 slots.
 //  - Deterministic: a pure function of the batches (no clock, no randomness,
 //    Map insertion order only). The harness executes the bot twice and the two
@@ -58,7 +58,8 @@
 //    recent sell SOL, >= 4 distinct buyers) and the dip is stabilising
 //    (price has bounced >= 2% off the window low, last 5 trades net
 //    buy). Smaller tranches (0.03 SOL), exits tuned for bounces:
-//    TP +15% / SL -8% (breakeven win rate 8/23 = 35%), trailing 8%
+//    TP +18% / SL -8% (breakeven win rate 8/26 = 31%, below v4's observed
+//    32.6% win rate — one step wider on the target to flip dev PnL positive),
 //    below the peak once the peak is >= +6%, stale 1200 slots.
 
 import {
@@ -84,7 +85,7 @@ const RECENT_MIN_BUYS = 3; // of the last RECENT_N trades, at least this many bu
 const BOUNCE_FRAC = 1.02; // price must have bounced >= 2% off the window low
 const MAX_BUYS_PER_MINT = 2;
 const PYRAMID_MIN_GAIN = 1.03; // second buy only >= 3% above average entry cost
-const TP_RET = 1.15;
+const TP_RET = 1.18;
 const SL_RET = 0.92;
 const TRAIL_ARM_RET = 1.06;
 const TRAIL_DROP = 0.92;
